@@ -10,6 +10,27 @@
 - Do not use this skill for raw-data quality filtering, predictive-model fitting, or OOS-driven threshold selection.
 - Valid and OOS or holdout data must follow the freeze and leakage rules in `SKILL.md`.
 
+## Pipeline and two input modes
+
+```mermaid
+flowchart LR
+ A[Frozen manifest] --> B{Input mode}
+ B -->|panel| C[Daily scaling and long-short tail return]
+ B -->|curves| D[Read realized portfolio return / spread]
+ C --> E[Maturity and complete-calendar audit]
+ D --> E
+ E --> F[Signed Pearson correlation]
+ F --> G[Complete-linkage threshold cut]
+ G --> H[Representatives, exclusions, and receipts]
+```
+
+| Mode | Required columns | Meaning |
+|---|---|---|
+| `--panel` | `date,ticker,forward_return,return_end_date` plus manifest factor columns | Build factor portfolio returns from stock cross-sections |
+| `--curves` | `date,factor` plus `portfolio_return` or `layer_spread` | Consume precomputed daily curves; `return_end_date` is optional |
+
+`--manifest` is required in both modes. Finite panel forward returns must satisfy `formation_date < return_end_date <= train_end`; mixed mature horizons on one date fail. If curve mode supplies `return_end_date`, already realized same-day returns are allowed: `date <= return_end_date <= train_end`.
+
 ## Method
 
 This skill removes redundancy with signed Pearson correlation between Train-period factor portfolio-return curves; it does not use absolute correlation. Two input modes are supported:
@@ -18,6 +39,20 @@ This skill removes redundancy with signed Pearson correlation between Train-peri
 - `--curves` reads precomputed `portfolio_return` or `layer_spread` curves.
 
 Panel mode applies daily `ddof=0` z-scores, resolves ties by stable ticker order, and calculates equal-weight tail spreads. A return is eligible only when `return_end_date <= train_end`. After curve audit, the implementation builds `distance = 1 - correlation`, fits complete linkage, and cuts at `correlation >= threshold`, so no cluster count is required.
+
+## Portfolio construction, clustering, and representatives
+
+Panel mode processes each date and factor using eligible stocks: cross-sectional z-score uses `ddof=0`, ticker order stably resolves signal ties, and equal-weight upper and lower `tail_fraction` portfolios form upper-minus-lower return. Too-small or constant cross-sections retain explicit failure reasons.
+
+On complete Train calendars the method computes signed Pearson correlation:
+
+```text
+similarity(i,j) = corr(return_i, return_j)
+distance(i,j) = 1 - similarity(i,j)
+cut_distance = 1 - threshold
+```
+
+Complete linkage ensures the most distant same-cluster pair meets the declared threshold. Signed correlation means strongly negative factors are not collapsed merely because absolute correlation is high. Representatives maximize `0.80 × Train mean/std percentile + 0.20 × mean-distance centrality`; factor ID breaks ties.
 
 ## Representatives and failure policy
 
@@ -84,6 +119,7 @@ The primary structured output is `ranked_factor_set.json` using the `ranked-fact
 ## Entrypoints
 
 - `SKILL.md`: canonical Skill instructions and QuantSkills frontmatter.
+- `references/algorithm.md`: input modes, maturity rules, formulas, complexity, and implementation map.
 - `references/protocol.md`: temporal boundary, input audit, and output acceptance contract.
 - `references/source_boundary.md`: data, licensing, privacy, and research-risk boundary.
 

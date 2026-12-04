@@ -10,6 +10,27 @@
 - 方法专属的排除条件和失败规则见 `SKILL.md`。
 - Valid 和 OOS/holdout 不得违反 `SKILL.md` 中的冻结与防泄漏规则。
 
+## 技术流程与两种输入模式
+
+```mermaid
+flowchart LR
+ A[冻结 manifest] --> B{输入模式}
+ B -->|panel| C[逐日标准化并构造多空尾部收益]
+ B -->|curves| D[读取已实现 portfolio return / spread]
+ C --> E[收益成熟与完整日历审计]
+ D --> E
+ E --> F[带符号 Pearson 相关]
+ F --> G[Complete-linkage 阈值切树]
+ G --> H[代表因子、排除表与审计收据]
+```
+
+| 模式 | 必需列 | 说明 |
+|---|---|---|
+| `--panel` | `date,ticker,forward_return,return_end_date` 加 manifest 因子列 | 从股票横截面构造因子组合收益 |
+| `--curves` | `date,factor` 加 `portfolio_return` 或 `layer_spread` | 直接使用预计算日收益曲线；可选 `return_end_date` |
+
+`--manifest` 在两种模式下都必需。Panel 模式中，有限前瞻收益必须满足 `formation_date < return_end_date <= train_end`；同一天混用不同成熟期限会失败。Curves 模式若提供 `return_end_date`，允许日期当天已经实现的收益，即 `date <= return_end_date <= train_end`。
+
 ## 方法原理
 
 该方法按训练期因子组合收益曲线的有符号 Pearson 相关性去除冗余，不使用绝对相关。支持两种输入：
@@ -18,6 +39,20 @@
 - `--curves`：直接读取预计算的 `portfolio_return` 或 `layer_spread` 曲线。
 
 面板模式对每日因子值使用 `ddof=0` z-score，按稳定 ticker 顺序处理并列，取上下尾部等权收益差。只有 `return_end_date <= train_end` 的收益可以进入训练曲线。完成曲线审计后计算有符号相关矩阵，以 `distance = 1 - correlation` 构造 Complete-linkage 树，并在 `correlation >= threshold` 的位置切树，因此不需要预先指定簇数。
+
+## 组合构造、聚类与代表因子
+
+Panel 模式逐日、逐因子使用可用股票：横截面以 `ddof=0` 做 z-score，按 `ticker` 稳定打破排序并列，取上下 `tail_fraction` 等权组合，计算“上尾平均收益减下尾平均收益”。低于 `min_cross_section` 或横截面常量的日期会留下明确失败原因。
+
+对完整 Train 日历上的曲线计算带符号 Pearson 相关：
+
+```text
+similarity(i,j) = corr(return_i, return_j)
+distance(i,j) = 1 - similarity(i,j)
+cut_distance = 1 - threshold
+```
+
+Complete-linkage 保证同簇最远成员也达到声明阈值。使用带符号相关意味着负相关因子不会仅因绝对相关高而合并。代表分数为 `0.80 × Train mean/std 百分位 + 0.20 × 簇内平均距离中心性`，并列按因子 ID 打破。
 
 ## 代表因子与失败策略
 
@@ -84,6 +119,7 @@ python -m pytest -q
 ## 入口
 
 - `SKILL.md`：权威 Skill 指令和 QuantSkills frontmatter。
+- `references/algorithm.md`：输入模式、成熟规则、公式、复杂度和实现映射。
 - `references/protocol.md`：时间边界、输入审计和输出验收。
 - `references/source_boundary.md`：数据、许可证、隐私和研究风险边界。
 

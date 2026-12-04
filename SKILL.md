@@ -129,5 +129,6 @@ The CLI writes `ranked_factor_set.json` using the registered `ranked-factor-set`
 
 ## References
 
+- `references/algorithm.md`: input modes, maturity rules, formulas, complexity, and implementation map.
 - `references/protocol.md`: input, temporal, output, and validation contract.
 - `references/source_boundary.md`: source, licensing, privacy, and research boundaries.
