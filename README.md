@@ -1,24 +1,92 @@
-# QuantSkills Skill Template
+# Return-Curve Similarity Selection
 
 简体中文 | [English](README.en.md)
 
-这是 `skill-template` 仓库的规范模板，由 `abgyjaguo` 维护，用于创建符合 catalog-contract v2 的 QuantSkills skill 项目。根目录 `SKILL.md` 描述本模板仓库；可复制的因子评估项目声明仅在 `references/declaration-example.yml`。
+`skill-return-curve-similarity` 是一个独立的 QuantSkills Community Project，用于执行 `Return-Curve Similarity Selection` 方法，并按冻结的时间边界输出可审计的研究结果。
 
-| 运行时 | 入口或薄适配 |
-| --- | --- |
-| Codex | `SKILL.md` |
-| Claude Code | `SKILL.md` |
-| Cursor | `agents/cursor-rule.mdc` → `SKILL.md` |
-| Hermes | `agents/portable-loader.md` → `SKILL.md` |
-| OpenClaw | `agents/openai.yaml` → `SKILL.md` |
+## 适用边界
 
-## 编写边界
+- 适用于：使用本仓库声明的 `Return-Curve Similarity Selection` 方法处理本地因子面板。
+- 方法专属的排除条件和失败规则见 `SKILL.md`。
+- Valid 和 OOS/holdout 不得违反 `SKILL.md` 中的冻结与防泄漏规则。
 
-- 不提交密钥、令牌、私人数据或机密材料。
-- 改编上游策略、论文、数据或代码时，注明来源并保留许可证要求。
-- 定量项目须披露数据来源、假设、参数、已知限制、风险边界及仅供研究或教育使用的范围；不得承诺收益，也不构成投资建议。
-- `qsh-form` 是可选界面增强，和数据接口兼容性相互独立。
+## 方法原理
 
-## 许可证
+该方法按训练期因子组合收益曲线的有符号 Pearson 相关性去除冗余，不使用绝对相关。支持两种输入：
 
-`GPL-3.0-only`。见 [LICENSE](LICENSE)。
+- `--panel`：从股票截面因子值和已成熟的 forward return 生成每日多空尾部收益差；
+- `--curves`：直接读取预计算的 `portfolio_return` 或 `layer_spread` 曲线。
+
+面板模式对每日因子值使用 `ddof=0` z-score，按稳定 ticker 顺序处理并列，取上下尾部等权收益差。只有 `return_end_date <= train_end` 的收益可以进入训练曲线。完成曲线审计后计算有符号相关矩阵，以 `distance = 1 - correlation` 构造 Complete-linkage 树，并在 `correlation >= threshold` 的位置切树，因此不需要预先指定簇数。
+
+## 代表因子与失败策略
+
+- 曲线必须覆盖完整可用 Train 日历，不进行填补。
+- 高负相关曲线不会因为绝对相关性高而被合并。
+- 每组按 `0.80 × Train mean/std 分位 + 0.20 × 平均距离中心性` 选择真实代表因子。
+- 未达到最小天数、曲线不完整或常量曲线均保留明确失败原因。
+- 若没有任何可用曲线，仍写出 `factor_audit.csv` 和失败收据，再拒绝生成空因子集。
+
+## 关键参数与输出
+
+| 参数 | 含义 |
+|---|---|
+| `--threshold` | 同组最低有符号相关性，范围 `(0, 1]` |
+| `--min-train-days` | 因子收益曲线的最少训练日 |
+| `--min-cross-section` | panel 模式下每日最少可用股票数 |
+| `--tail-fraction` | panel 模式下每侧股票占比，范围 `(0, 0.5]` |
+| `--manifest` | 必需的冻结候选因子清单 |
+
+输出包括 `ranked_factor_set.json`、`cluster_members.csv`、`excluded_factors.csv`、`factor_audit.csv`、`train_correlation.npy`、`train_portfolio_returns.npy` 和 `audit_receipt.json`。
+
+## 适用场景与限制
+
+- 适合无需预设簇数、希望用可解释相关阈值直接去冗余的任务。
+- 结果依赖收益口径、持有期、尾部比例和 Train 样本区间。
+- 有符号相关会保留方向相反的因子；若需要绝对相关去重，应使用不同协议。
+- Complete-linkage 要求组内所有成员均满足间接的最远距离约束。
+- 样本内收益曲线相似不代表未来收益稳定。
+
+## 研究披露
+
+- 数据来源：仅使用公开数据、用户提供的本地数据或用户有权使用的材料，并记录数据血缘。
+- 假设：明确时间语义、股票池、因子方向、缺失值和标签可用性。
+- 参数：保存阈值、随机种子、时间切分、预处理和方法设置。
+- 限制：披露样本依赖、不稳定性、近似计算、数据缺失和未覆盖的市场环境。
+- 风险边界：所有产物仅用于量化研究与教育。
+
+## 当前状态
+
+- Catalog: `02.factor-selection`
+- Workflow: `factor-screening`
+- Validation: `runnable`
+- License: `GPL-3.0-only`
+
+当前仓库包含经过 smoke 测试的 Python CLI、独立依赖、合成示例和 pytest 测试。
+
+## 可运行实现
+
+```bash
+python -m pip install -r requirements.txt
+python scripts/run_return_curve_similarity.py \
+  --curves /path/to/train_returns.parquet \
+  --manifest /path/to/factors.json \
+  --threshold 0.90 \
+  --min-train-days 20 \
+  --output-dir /path/to/output \
+  --train-start 2020-01-01 \
+  --train-end 2023-12-31
+python -m pytest -q
+```
+
+核心结构化输出为 `ranked_factor_set.json`，其 Profile 为 `ranked-factor-set` 1.0.0；其余文件用于方法审计与复现。
+
+## 入口
+
+- `SKILL.md`：权威 Skill 指令和 QuantSkills frontmatter。
+- `references/protocol.md`：时间边界、输入审计和输出验收。
+- `references/source_boundary.md`：数据、许可证、隐私和研究风险边界。
+
+## 声明
+
+本项目仅用于量化研究与教育，不构成投资建议、收益保证或生产上线批准。
